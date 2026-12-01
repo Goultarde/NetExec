@@ -15,7 +15,7 @@ class SamrFunc:
         self.connection = connection
 
         self.samr_query = SAMRQuery(connection=connection, logger=self.logger)
-        self.lsa_query = LSAQuery(connection=connection, logger=self.logger)
+        self.lsa_query = None
 
     def get_builtin_groups(self, group):
         domains = self.samr_query.get_domains()
@@ -50,7 +50,30 @@ class SamrFunc:
         custom_groups, custom_groups_members = self.get_custom_groups(group)
         return {**builtin_groups, **custom_groups}, builtin_groups_members | custom_groups_members
 
+    def get_domain_groups(self, group=None):
+        groups = {}
+        members = {}
+        for domain in self.samr_query.get_domains():
+            if domain == "Builtin":
+                continue
+            domain_handle = self.samr_query.get_domain_handle(domain)
+            domain_groups = self.samr_query.get_domain_groups(domain_handle, group)
+            groups.update(domain_groups)
+            if group:
+                members.update(self.get_domain_users(domain_groups, domain_handle))
+        return groups, members
+
+    def get_domain_users(self, groups, domain_handle):
+        self.lsa_query = self.lsa_query or LSAQuery(connection=self.connection, logger=self.logger)
+        users = {}
+        for group_rid in groups.values():
+            member_sids = self.samr_query.get_group_members(domain_handle, group_rid)
+            member_names = self.lsa_query.lookup_sids(member_sids)
+            users.update(dict(zip(member_sids, member_names, strict=True)))
+        return users
+
     def get_local_users(self, group, domain_handle):
+        self.lsa_query = self.lsa_query or LSAQuery(connection=self.connection, logger=self.logger)
         users = {}
         try:
             for alias_id in group.values():
@@ -121,6 +144,14 @@ class SAMRQuery:
         """Calls the hSamrGetMembersInAlias() method directly with list comprehension and extracts the "SidPointer" value from each element in the "Sids" list."""
         alias_handle = self.get_alias_handle(domain_handle, alias_id)
         return [member["SidPointer"].formatCanonical() for member in samr.hSamrGetMembersInAlias(self.dce, alias_handle)["Members"]["Sids"]]
+
+    def get_domain_groups(self, domain_handle, group=None):
+        groups = {item["Name"]: item["RelativeId"] for item in samr.hSamrEnumerateGroupsInDomain(self.dce, domain_handle)["Buffer"]["Buffer"]}
+        return {name: rid for name, rid in groups.items() if not group or name == group}
+
+    def get_group_members(self, domain_handle, group_id):
+        group_handle = samr.hSamrOpenGroup(self.dce, domain_handle, desiredAccess=MAXIMUM_ALLOWED, groupId=group_id)["GroupHandle"]
+        return [member["SidPointer"].formatCanonical() for member in samr.hSamrGetMembersInGroup(self.dce, group_handle)["Members"]["Sids"]]
 
 
 class LSAQuery:
