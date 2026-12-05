@@ -153,7 +153,9 @@ class SAMRQuery:
 
     def get_group_members(self, domain_handle, group_id):
         group_handle = samr.hSamrOpenGroup(self.dce, domain_handle, desiredAccess=MAXIMUM_ALLOWED, groupId=group_id)["GroupHandle"]
-        return [member["SidPointer"].formatCanonical() for member in samr.hSamrGetMembersInGroup(self.dce, group_handle)["Members"]["Sids"]]
+        # Unlike aliases, group members are returned as RIDs, not SIDs
+        rids = [rid["Data"] for rid in samr.hSamrGetMembersInGroup(self.dce, group_handle)["Members"]["Members"]]
+        return [samr.hSamrRidToSid(self.dce, domain_handle, rid)["Sid"].formatCanonical() for rid in rids]
 
 
 class LSAQuery:
